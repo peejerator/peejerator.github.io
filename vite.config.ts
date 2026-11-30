@@ -9,7 +9,7 @@ export default defineConfig({
     outDir: 'dist',
     target: 'es2020',
     sourcemap: false,
-    // two pages: the portfolio, and /tools/ (the launcher for the Geography Tools in public/tools)
+    // two pages: the portfolio, and /tools/ (the launcher for the study tools in public/tools)
     rollupOptions: {
       input: {
         main: resolve(__dirname, 'index.html'),

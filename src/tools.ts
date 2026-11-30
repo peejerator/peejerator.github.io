@@ -1,4 +1,4 @@
-// The /tools/ page: the launcher for the geography tools in public/tools (a submodule), with a search box and
+// The /tools/ page: the launcher for the study tools in public/tools (a submodule: peejerator/Study-Tools), with a search box and
 // category chips that filter the cards
 import './styles/tokens.css';
 import './styles/base.css';
