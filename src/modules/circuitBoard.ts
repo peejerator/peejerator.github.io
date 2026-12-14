@@ -2,23 +2,30 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { createBoardLayout, STATION_PITCH, type BoardPart, type BoardStop } from './circuitLayout';
+import { createBoardLayout, createSignalRoute, ROUTE_HALF_WIDTH, STATION_PITCH, type BoardPart, type BoardStop } from './circuitLayout';
 
 const mix = THREE.MathUtils.lerp;
 const smooth = (t: number): number => t * t * (3 - 2 * t);
 const BOARD_WIDTH = 36;
+// The page's own typefaces, so board markings read as part of the same design.
+const MONO = '"JetBrains Mono", ui-monospace, monospace';
+const SANS = '"Space Grotesk", "Inter", sans-serif';
 
 export interface CircuitBoard {
   resize(width: number, height: number): void;
   render(position: number, time: number, paused: boolean): void;
+  /** Compiles shaders off the main thread where supported, before the first frame. */
+  warmUp(): Promise<void>;
   dispose(): void;
 }
 
 /** Real geometry, depth testing and physically based surfaces for the PCB. */
-export function createCircuitBoard(canvas: HTMLCanvasElement, stops: BoardStop[]): CircuitBoard {
+export function createCircuitBoard(canvas: HTMLCanvasElement, stops: BoardStop[], onStationBuilt: () => void = () => {}): CircuitBoard {
   const mobile = window.innerWidth < 700;
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  // Phones show the board dimmed behind full-width text, so 1.5x is
+  // indistinguishable from their native 3x and costs far fewer pixels.
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobile ? 1.5 : 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.15;
@@ -55,7 +62,8 @@ export function createCircuitBoard(canvas: HTMLCanvasElement, stops: BoardStop[]
   const textures: THREE.Texture[] = [];
   const materials: THREE.Material[] = [];
   const labelMaterials = new Map<string, THREE.MeshBasicMaterial>();
-  const groups: THREE.Group[] = [];
+  const groups: (THREE.Group | undefined)[] = [];
+  let shadowPosition = -1;
   const parts = createBoardLayout(stops);
   const material = (color: string, metalness: number, roughness: number): THREE.MeshStandardMaterial => {
     const m = new THREE.MeshStandardMaterial({ color, metalness, roughness });
@@ -79,8 +87,9 @@ export function createCircuitBoard(canvas: HTMLCanvasElement, stops: BoardStop[]
     const id = [w, h, d, radius].join(',');
     let geo = geometryCache.get(id);
     if (!geo) {
-      // Tiny lead details need hard faces; rounding them adds invisible polygons.
-      geo = Math.min(w, h, d) < .06
+      // Small parts (leads, passives, pins) are only a few pixels on screen:
+      // rounding them adds hundreds of invisible polygons each.
+      geo = Math.min(w, h, d) < .12
         ? new THREE.BoxGeometry(w, h, d)
         : new RoundedBoxGeometry(w, h, d, 2, radius);
       geometryCache.set(id, geo);
@@ -101,13 +110,13 @@ export function createCircuitBoard(canvas: HTMLCanvasElement, stops: BoardStop[]
   function cylinder(parent: THREE.Object3D, x: number, y: number, z: number, radius: number, height: number, mat: THREE.Material): THREE.Mesh {
     const id = `cylinder,${radius},${height}`;
     let geo = geometryCache.get(id);
-    if (!geo) { geo = new THREE.CylinderGeometry(radius, radius, height, 40); geometryCache.set(id, geo); }
+    if (!geo) { geo = new THREE.CylinderGeometry(radius, radius, height, THREE.MathUtils.clamp(Math.round(radius * 60), 16, 40)); geometryCache.set(id, geo); }
     return mesh(parent, geo, mat, x, y, z);
   }
   function torus(parent: THREE.Object3D, x: number, y: number, z: number, radius: number, tube: number, mat: THREE.Material): THREE.Mesh {
     const id = `torus,${radius},${tube}`;
     let geo = geometryCache.get(id);
-    if (!geo) { geo = new THREE.TorusGeometry(radius, tube, 8, 48); geometryCache.set(id, geo); }
+    if (!geo) { geo = new THREE.TorusGeometry(radius, tube, tube < .04 ? 5 : 8, THREE.MathUtils.clamp(Math.round(radius * 70), 12, 48)); geometryCache.set(id, geo); }
     const m = mesh(parent, geo, mat, x, y, z);
     m.rotation.x = -Math.PI / 2;
     return m;
@@ -119,8 +128,8 @@ export function createCircuitBoard(canvas: HTMLCanvasElement, stops: BoardStop[]
     textures.push(texture);
     return texture;
   }
-  function label(parent: THREE.Object3D, lines: string[], x: number, y: number, z: number, w: number, d: number, fontSize = 32, color = '#b9bcb4'): void {
-    const id = JSON.stringify([lines, w, d, fontSize, color]);
+  function label(parent: THREE.Object3D, lines: string[], x: number, y: number, z: number, w: number, d: number, fontSize = 32, color = '#b9bcb4', face = MONO, tracking = .04): void {
+    const id = JSON.stringify([lines, w, d, fontSize, color, face, tracking]);
     let mat = labelMaterials.get(id);
     if (!mat) {
       const c = document.createElement('canvas');
@@ -131,10 +140,14 @@ export function createCircuitBoard(canvas: HTMLCanvasElement, stops: BoardStop[]
       const g = c.getContext('2d')!;
       const padding = c.width * .025;
       let size = fontSize / 256 * c.height;
-      g.font = `${size}px monospace`;
+      const setFont = (): void => {
+        g.font = `500 ${size}px ${face}`;
+        if ('letterSpacing' in g) g.letterSpacing = `${size * tracking}px`;
+      };
+      setFont();
       const longest = Math.max(...lines.map(line => g.measureText(line).width));
       size *= Math.min(1, (c.width - 2 * padding) / Math.max(1, longest), c.height * .86 / (size * lines.length * 1.35));
-      g.font = `${size}px monospace`;
+      setFont();
       g.fillStyle = color;
       g.textBaseline = 'middle';
       const lineHeight = size * 1.35;
@@ -171,7 +184,8 @@ export function createCircuitBoard(canvas: HTMLCanvasElement, stops: BoardStop[]
       lead(parent, x + t * (w - .25), z + d / 2, -Math.PI / 2);
       lead(parent, x + t * (w - .25), z - d / 2, Math.PI / 2);
     }
-    if (markings) label(parent, [name, 'PC / CS + EE', '26W42  ·  REV.B'], x, .309, z, w * .8, d * .55, 42);
+    // Laser-etched markings: low contrast against the moulding, not printed ink.
+    if (markings) label(parent, [name, 'PC / CS + EE', '26W42  ·  REV.B'], x, .309, z, w * .7, d * .5, 38, '#8f948f');
   }
   function passive(parent: THREE.Object3D, p: BoardPart, z: number): void {
     const bodyW = p.w * .63, bodyD = p.d * .72;
@@ -210,7 +224,7 @@ export function createCircuitBoard(canvas: HTMLCanvasElement, stops: BoardStop[]
       qfp(parent, x, z, 3.25, 3.25, 'VISION / ISP', 20, false);
       // The lens and its mount occupy the rear of the package; keep the marking
       // entirely on the exposed front strip rather than beneath the lens.
-      label(parent, ['VISION / ISP'], x, .309, z + 1.07, 2.6, .46, 160);
+      label(parent, ['VISION / ISP'], x, .309, z + 1.07, 2.6, .46, 140, '#8f948f');
       box(parent, x, .35, z - .25, 1.7, .2, 1.7, black, .09);
       cylinder(parent, x, .72, z - .25, .73, .6, black);
       for (let i = 0; i < 5; i++) torus(parent, x, .51 + i * .1, z - .25, .73, .025, ferrite);
@@ -261,30 +275,48 @@ export function createCircuitBoard(canvas: HTMLCanvasElement, stops: BoardStop[]
     }
   }
 
-  function pcbTexture(stop: BoardStop, station: number): THREE.CanvasTexture {
-    const c = document.createElement('canvas');
-    c.width = mobile ? 1024 : 2048; c.height = c.width / 2;
-    const g = c.getContext('2d')!;
-    g.fillStyle = '#173c31'; g.fillRect(0, 0, c.width, c.height);
-    let seed = 341 + station;
-    const random = (): number => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-    const pixels = g.getImageData(0, 0, c.width, c.height);
-    for (let i = 0; i < pixels.data.length; i += 4) {
-      const noise = (random() - .5) * 7;
-      pixels.data[i] += noise; pixels.data[i + 1] += noise; pixels.data[i + 2] += noise;
+  // Copper, vias and silkscreen outlines are real geometry rather than pixels
+  // in the board texture, so they rasterize sharply at any zoom and angle.
+  const traceMaterial = material('#4d7055', .35, .4);
+  const viaMaterial = material('#b3a971', .85, .3);
+  const holeMaterial = material('#04140e', 0, .9);
+  const silkMaterial = material('#93a78f', 0, .66);
+  function copperLayer(group: THREE.Group, stop: BoardStop, station: number): void {
+    const layers = new Map<THREE.Material, number[]>([[traceMaterial, []], [viaMaterial, []], [holeMaterial, []], [silkMaterial, []]]);
+    // Board coordinates (x, local y) map to group space (x, height, -y).
+    function triangle(out: number[], h: number, a: number[], b: number[], c: number[]): void {
+      // Wind every triangle to face up, whichever way the outline was traced.
+      const up = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0;
+      for (const v of up ? [a, b, c] : [a, c, b]) out.push(v[0], h, -v[1]);
     }
-    g.putImageData(pixels, 0, 0);
-    const px = (x: number): number => (x + BOARD_WIDTH / 2) / BOARD_WIDTH * c.width;
-    const py = (y: number): number => (.5 - y / STATION_PITCH) * c.height;
-    function trace(points: number[][], color = '#496750', width = .027): void {
-      g.beginPath(); points.forEach((p, i) => i ? g.lineTo(px(p[0]), py(p[1])) : g.moveTo(px(p[0]), py(p[1])));
-      g.strokeStyle = color; g.lineWidth = width / BOARD_WIDTH * c.width; g.lineJoin = 'round'; g.stroke();
+    function ribbon(out: number[], h: number, points: number[][], width: number): void {
+      const half = width / 2;
+      const unit = (x: number, y: number): number[] => { const l = Math.hypot(x, y) || 1; return [x / l, y / l]; };
+      const edges = points.map((p, i) => {
+        const a = unit(p[0] - points[Math.max(0, i - 1)][0], p[1] - points[Math.max(0, i - 1)][1]);
+        const b = unit(points[Math.min(points.length - 1, i + 1)][0] - p[0], points[Math.min(points.length - 1, i + 1)][1] - p[1]);
+        const into = i ? a : b, out = i < points.length - 1 ? b : a;
+        const tangent = unit(into[0] + out[0], into[1] + out[1]);
+        // Mitred joints keep the copper width constant through each bend.
+        const miter = half / Math.max(.3, tangent[0] * into[0] + tangent[1] * into[1]);
+        return [[p[0] - tangent[1] * miter, p[1] + tangent[0] * miter], [p[0] + tangent[1] * miter, p[1] - tangent[0] * miter]];
+      });
+      for (let i = 1; i < edges.length; i++) {
+        triangle(out, h, edges[i - 1][0], edges[i - 1][1], edges[i][0]);
+        triangle(out, h, edges[i - 1][1], edges[i][1], edges[i][0]);
+      }
     }
-    function via(x: number, y: number): void {
-      const radius = .046 / BOARD_WIDTH * c.width;
-      g.beginPath(); g.arc(px(x), py(y), radius, 0, Math.PI * 2); g.fillStyle = '#aaa06b'; g.fill();
-      g.beginPath(); g.arc(px(x), py(y), radius * .45, 0, Math.PI * 2); g.fillStyle = '#061b14'; g.fill();
+    function disc(out: number[], h: number, x: number, y: number, radius: number, segments = 18): void {
+      for (let i = 0; i < segments; i++) {
+        const a = i / segments * Math.PI * 2, b = (i + 1) / segments * Math.PI * 2;
+        triangle(out, h, [x, y], [x + Math.cos(a) * radius, y + Math.sin(a) * radius], [x + Math.cos(b) * radius, y + Math.sin(b) * radius]);
+      }
     }
+    const trace = (points: number[][], width = .027): void => ribbon(layers.get(traceMaterial)!, .0025, points, width);
+    const via = (x: number, y: number): void => {
+      disc(layers.get(viaMaterial)!, .003, x, y, .046);
+      disc(layers.get(holeMaterial)!, .0035, x, y, .021, 12);
+    };
     // Parallel fan-out lanes make 45-degree turns; solder mask covers the copper.
     for (const side of [-1, 1]) {
       for (let i = 0; i < 22; i++) {
@@ -297,17 +329,39 @@ export function createCircuitBoard(canvas: HTMLCanvasElement, stops: BoardStop[]
       }
       for (let i = 0; i < 17; i++) {
         const x = stop.x + (i - 8) * .18;
-        trace([[x, side * 1.95], [x, side * 3.2], [x + .45, side * 3.65], [x + .45, side * 4.7]], '#48624b', .022);
+        trace([[x, side * 1.95], [x, side * 3.2], [x + .45, side * 3.65], [x + .45, side * 4.7]], .022);
         via(x + .45, side * 4.7);
       }
-      // Ground stitching and reference designators at regular board intervals.
+      // Ground stitching along both board edges.
       for (let j = 0; j < 28; j++) via(side * 14.5, -5.3 + j * .39);
     }
+    // Silkscreen courtyard outlines around every footprint.
+    const gap = .1;
+    for (const p of parts.filter(p => p.station === station)) {
+      const y = p.y - stop.y, hw = p.w / 2 + gap, hd = p.d / 2 + gap;
+      ribbon(layers.get(silkMaterial)!, .004, [[p.x - hw, y - hd], [p.x + hw, y - hd], [p.x + hw, y + hd], [p.x - hw, y + hd], [p.x - hw, y - hd]], .014);
+    }
+    layers.forEach((positions, mat) => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(positions.map((_, i) => i % 3 === 1 ? 1 : 0), 3));
+      const m = new THREE.Mesh(geo, mat);
+      m.receiveShadow = true;
+      group.add(m);
+    });
+  }
+
+  function pcbTexture(stop: BoardStop, station: number): THREE.CanvasTexture {
+    const c = document.createElement('canvas');
+    // Only soft contact shading lives here (copper is geometry, grain is a
+    // tiled bump map), so a small texture is enough and uploads quickly.
+    c.width = mobile ? 512 : 1024; c.height = c.width / 2;
+    const g = c.getContext('2d')!;
+    g.fillStyle = '#143a2f'; g.fillRect(0, 0, c.width, c.height);
+    const px = (x: number): number => (x + BOARD_WIDTH / 2) / BOARD_WIDTH * c.width;
+    const py = (y: number): number => (.5 - y / STATION_PITCH) * c.height;
     for (const p of parts.filter(p => p.station === station)) {
       const localY = p.y - stop.y;
-      g.strokeStyle = '#b3c5a885'; g.lineWidth = Math.max(1, .014 / BOARD_WIDTH * c.width);
-      const gap = .1;
-      g.strokeRect(px(p.x - p.w / 2 - gap), py(localY + p.d / 2 + gap), (p.w + gap * 2) / BOARD_WIDTH * c.width, (p.d + gap * 2) / STATION_PITCH * c.height);
       // A dark, diffuse footprint gives indirect contact occlusion under parts.
       const ao = g.createRadialGradient(px(p.x), py(localY), 0, px(p.x), py(localY), Math.max(p.w, p.d) / BOARD_WIDTH * c.width * .65);
       ao.addColorStop(0, '#020b0780'); ao.addColorStop(.65, '#020b0740'); ao.addColorStop(1, '#020b0700');
@@ -328,17 +382,21 @@ export function createCircuitBoard(canvas: HTMLCanvasElement, stops: BoardStop[]
   const grain = textureFrom(grainCanvas); grain.colorSpace = THREE.NoColorSpace;
   grain.wrapS = grain.wrapT = THREE.RepeatWrapping; grain.repeat.set(45, 16);
 
-  stops.forEach((stop, station) => {
-    const group = new THREE.Group(); group.position.z = -stop.y; groups.push(group); scene.add(group);
-    const mask = new THREE.MeshPhysicalMaterial({ map: pcbTexture(stop, station), roughness: .48, metalness: .12, clearcoat: .36, clearcoatRoughness: .48, bumpMap: grain, bumpScale: .004 });
+  function buildStation(station: number): void {
+    const stop = stops[station];
+    const group = new THREE.Group(); group.position.z = -stop.y; groups[station] = group; scene.add(group);
+    // Glossy LPI solder mask: a satin base under a smoother clear layer.
+    const mask = new THREE.MeshPhysicalMaterial({ map: pcbTexture(stop, station), roughness: .5, metalness: .1, clearcoat: .6, clearcoatRoughness: .3, bumpMap: grain, bumpScale: .004 });
     materials.push(mask);
     const board = mesh(group, new THREE.PlaneGeometry(BOARD_WIDTH, STATION_PITCH), mask, 0, 0, 0, false);
     board.rotation.x = -Math.PI / 2;
+    copperLayer(group, stop, station);
     parts.filter(p => p.station === station).forEach(p => component(group, p, stop));
     // Silkscreen lettering is independent of the coarse solder-mask texture.
     // Its resolution stays high as the camera approaches the board.
-    label(group, [`PC-${String(station + 1).padStart(2, '0')}  /  ${stop.name}`], stop.x + 1.9, .014, 3.55, 8, .62, 180, '#c7d1bd');
-    label(group, ['PATRICK CANADY  ·  CS / EE  ·  REV B  ·  2026'], stop.x + 1.9, .014, 4.1, 8, .3, 180, '#91a88b');
+    // Left-aligned silkscreen title that stops short of the signal bus.
+    const titleX = stop.x - 2.1 + 2.65;
+    label(group, [`PC-${String(station + 1).padStart(2, '0')}  ${stop.name}`], titleX, .014, 3.6, 5.3, .4, 200, '#d3dccb', SANS, .16);
     parts.filter(p => p.station === station).forEach(p => {
       const textWidth = Math.max(.27, p.reference.length * .1);
       label(group, [p.reference], p.x - p.w / 2 + textWidth / 2, .014, -(p.y - stop.y + p.d / 2 + .25), textWidth, .19, 190, '#c1cbb5');
@@ -366,28 +424,78 @@ export function createCircuitBoard(canvas: HTMLCanvasElement, stops: BoardStop[]
       const m = mesh(group, merged, batch.material, 0, 0, 0, batch.castShadow);
       m.receiveShadow = true;
     });
-  });
+    shadowPosition = -1; // New parts must appear in the shadow map.
+  }
+  // Only the stations around the camera are built before the first frame; the
+  // rest follow one per idle moment so the page appears quickly.
+  function ensureStation(station: number): void {
+    if (station >= 0 && station < stops.length && !groups[station]) buildStation(station);
+  }
+  let idleHandle = 0, cameraStation = 0, disposed = false;
+  const whenIdle = (fn: () => void): number => 'requestIdleCallback' in window
+    ? window.requestIdleCallback(fn, { timeout: 400 })
+    : globalThis.setTimeout(fn, 60);
+  function buildNextWhenIdle(): void {
+    if (idleHandle || disposed) return;
+    idleHandle = whenIdle(() => {
+      idleHandle = 0;
+      if (disposed) return;
+      const next = stops.map((_, i) => i).filter(i => !groups[i])
+        .sort((a, b) => Math.abs(a - cameraStation) - Math.abs(b - cameraStation))[0];
+      if (next === undefined) return;
+      buildStation(next);
+      onStationBuilt();
+      buildNextWhenIdle();
+    });
+  }
 
-  const routePoints: THREE.Vector3[] = [];
-  stops.forEach((stop, i) => {
-    const x = stop.x + stop.side * 3.65;
-    if (i) {
-      const prev = stops[i - 1];
-      routePoints.push(new THREE.Vector3(prev.x + prev.side * 3.65, .018, -stop.y + 6.8));
-      routePoints.push(new THREE.Vector3(x, .018, -stop.y + 4.25));
-    }
-    routePoints.push(new THREE.Vector3(x, .018, -stop.y + 3.5), new THREE.Vector3(x, .018, -stop.y - 3.5));
-  });
+  const routePoints = createSignalRoute(stops).map(([x, y]) => new THREE.Vector3(x, 0, -y));
   const path = new THREE.CurvePath<THREE.Vector3>();
   for (let i = 1; i < routePoints.length; i++) path.add(new THREE.LineCurve3(routePoints[i - 1], routePoints[i]));
-  const routeMaterial = new THREE.MeshStandardMaterial({ color: '#d6a148', metalness: .75, roughness: .4, emissive: '#9b5514', emissiveIntensity: .26 });
+  const pathLength = path.getLength();
+  const routeGeometry = new THREE.TubeGeometry(path, routePoints.length * 24, ROUTE_HALF_WIDTH, 6, false);
+  const routeMaterial = new THREE.MeshStandardMaterial({ color: '#d9a650', metalness: .8, roughness: .32, emissive: '#a35f17', emissiveIntensity: .35 });
   materials.push(routeMaterial);
-  scene.add(new THREE.Mesh(new THREE.TubeGeometry(path, 480, .025, 5, false), routeMaterial));
-  const pulseMaterial = new THREE.MeshBasicMaterial({ color: '#ffca70' }); materials.push(pulseMaterial);
-  const pulses = Array.from({ length: 12 }, () => {
-    const p = new THREE.Mesh(new THREE.SphereGeometry(.043, 8, 6), pulseMaterial); scene.add(p); return p;
+  // Flattened so it reads as plated copper lying on the board, not a wire.
+  const route = new THREE.Mesh(routeGeometry, routeMaterial);
+  route.scale.y = .3; route.position.y = .02; route.receiveShadow = true;
+  scene.add(route);
+  // A faint halo where the bus lights the solder mask around it.
+  const haloMaterial = new THREE.MeshBasicMaterial({ color: '#f0a93a', transparent: true, opacity: .07, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  materials.push(haloMaterial);
+  const halo = new THREE.Mesh(new THREE.TubeGeometry(path, routePoints.length * 24, .16, 6, false), haloMaterial);
+  halo.scale.y = .04; halo.position.y = .016; halo.renderOrder = 1;
+  scene.add(halo);
+
+  // Signal pulses: a bright head and a fading comet tail of soft sprites.
+  const glowCanvas = document.createElement('canvas'); glowCanvas.width = glowCanvas.height = 64;
+  const glowContext = glowCanvas.getContext('2d')!;
+  const glowGradient = glowContext.createRadialGradient(32, 32, 0, 32, 32, 32);
+  glowGradient.addColorStop(0, 'rgba(255,240,205,1)');
+  glowGradient.addColorStop(.18, 'rgba(255,196,102,.85)');
+  glowGradient.addColorStop(.5, 'rgba(240,150,48,.22)');
+  glowGradient.addColorStop(1, 'rgba(240,150,48,0)');
+  glowContext.fillStyle = glowGradient; glowContext.fillRect(0, 0, 64, 64);
+  const glowTexture = textureFrom(glowCanvas);
+  const TRAIL = 9, TRAIL_SPACING = .13, PULSE_SPEED = .0024; // board units per millisecond
+  const trailMaterials = Array.from({ length: TRAIL }, (_, j) => {
+    const m = new THREE.SpriteMaterial({ map: glowTexture, transparent: true, opacity: Math.pow(1 - j / TRAIL, 1.6), blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+    materials.push(m);
+    return m;
   });
-  let width = 1, height = 1, shadowPosition = -1;
+  const pulses = Array.from({ length: 7 }, () => trailMaterials.map((m, j) => {
+    const sprite = new THREE.Sprite(m);
+    sprite.scale.setScalar(.46 * (1 - j / TRAIL * .6));
+    sprite.renderOrder = 3;
+    scene.add(sprite);
+    return sprite;
+  }));
+  const KEY_OFFSET = new THREE.Vector3(-5, 13, 6);
+  const lightToWorld = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().lookAt(KEY_OFFSET, new THREE.Vector3(), THREE.Object3D.DEFAULT_UP));
+  const lightToLocal = lightToWorld.clone().invert();
+  const shadowTexel = (key.shadow.camera.right - key.shadow.camera.left) / key.shadow.mapSize.x;
+  const lightCentre = new THREE.Vector3();
+  let width = 1, height = 1;
   function render(position: number, time: number, paused: boolean): void {
     const index = Math.min(stops.length - 2, Math.floor(position));
     const t = smooth(THREE.MathUtils.clamp(position - index, 0, 1));
@@ -405,19 +513,40 @@ export function createCircuitBoard(canvas: HTMLCanvasElement, stops: BoardStop[]
     camera.lookAt(x, 0, -y);
     camera.fov = width / height < .8 ? 48 : 46;
     camera.updateProjectionMatrix();
-    key.position.set(x - 5, 13, -y + 6); key.target.position.set(x, 0, -y);
+    // Move the shadow frustum in whole shadow-map texels so edges stay still
+    // while the camera glides, instead of shimmering as the light follows it.
+    lightCentre.set(x, 0, -y).applyQuaternion(lightToLocal);
+    lightCentre.x = Math.round(lightCentre.x / shadowTexel) * shadowTexel;
+    lightCentre.y = Math.round(lightCentre.y / shadowTexel) * shadowTexel;
+    lightCentre.applyQuaternion(lightToWorld);
+    key.target.position.copy(lightCentre);
+    key.position.copy(lightCentre).add(KEY_OFFSET);
     fill.position.set(x + 8, 6, -y - 5); fill.target.position.set(x, 0, -y);
-    groups.forEach((group, i) => { group.visible = Math.abs(stops[i].y - y) < 29; });
-    pulses.forEach((pulse, i) => {
-      pulse.visible = !paused;
-      if (!paused) pulse.position.copy(path.getPoint((time * .000012 + i / pulses.length) % 1));
+    cameraStation = Math.round(position);
+    ensureStation(index); ensureStation(index + 1);
+    groups.forEach((group, i) => { if (group) group.visible = Math.abs(stops[i].y - y) < 29; });
+    pulses.forEach((trail, i) => {
+      const head = (time * PULSE_SPEED / pathLength + i / pulses.length) % 1;
+      trail.forEach((sprite, j) => {
+        sprite.visible = !paused;
+        if (paused) return;
+        path.getPoint(((head - j * TRAIL_SPACING / pathLength) % 1 + 1) % 1, sprite.position);
+        sprite.position.y = .05;
+      });
     });
     renderer.render(scene, camera);
+    buildNextWhenIdle();
   }
   return {
     render,
+    async warmUp() {
+      ensureStation(0);
+      await renderer.compileAsync(scene, camera);
+    },
     resize(w, h) { width = w; height = h; camera.aspect = w / h; renderer.setSize(w, h, false); },
     dispose() {
+      disposed = true;
+      if (idleHandle) ('cancelIdleCallback' in window ? window.cancelIdleCallback(idleHandle) : globalThis.clearTimeout(idleHandle));
       const geometries = new Set<THREE.BufferGeometry>();
       scene.traverse(o => { if (o instanceof THREE.Mesh) geometries.add(o.geometry); });
       geometryCache.forEach(g => geometries.add(g)); geometries.forEach(g => g.dispose());
