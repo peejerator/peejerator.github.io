@@ -19,6 +19,29 @@ export interface BoardPart {
 }
 export const STATION_PITCH = 11.5;
 export const COMPONENT_CLEARANCE = .18;
+/** The signal bus runs beside each chapter's chip, clear of its support parts. */
+export const ROUTE_OFFSET = 4.1;
+export const ROUTE_HALF_WIDTH = .034;
+
+/**
+ * Signal bus centreline in board coordinates. It runs straight past each
+ * chapter and crosses between them along the clear strip at the board seam,
+ * turning with 45-degree chamfers.
+ */
+export function createSignalRoute(stops: BoardStop[]): [number, number][] {
+  const points: [number, number][] = [];
+  const chamfer = .55;
+  stops.forEach((stop, i) => {
+    const x = stop.x + stop.side * ROUTE_OFFSET;
+    if (!i) { points.push([x, -7]); return; }
+    const prevX = stops[i - 1].x + stops[i - 1].side * ROUTE_OFFSET;
+    const seam = stop.y - STATION_PITCH / 2, turn = Math.sign(x - prevX) * chamfer;
+    points.push([prevX, seam - chamfer], [prevX + turn, seam], [x - turn, seam], [x, seam + chamfer]);
+  });
+  const last = stops[stops.length - 1];
+  points.push([last.x + last.side * ROUTE_OFFSET, last.y + 3.5]);
+  return points;
+}
 
 export function overlaps(a: BoardPart, b: BoardPart, clearance = COMPONENT_CLEARANCE): boolean {
   const tolerance = 1e-9; // Avoid treating floating-point roundoff as a collision.
@@ -55,7 +78,8 @@ export function createBoardLayout(stops: BoardStop[]): BoardPart[] {
       add('electrolytic', sign * 6.65, 2.75, .74, .74, '100');
       add('inductor', sign * 5.55, -2.45, 1.2, 1.2, '4R7');
       for (let j = 0; j < 4; j++) add('resistor', sign * 7.1, -.95 + j * .51, .46, .27, ['103', '472', '1001', '0'][j]);
-      for (let j = 0; j < 3; j++) add('mlcc', sign * 4.8 + j * .6, 4.15, .42, .25);
+      // Mirrored per side so the signal bus corridor is clear on both sides.
+      for (let j = 0; j < 3; j++) add('mlcc', sign * (4.8 + j * .6), 4.15, .42, .25);
       add('header', sign * 9.25, -.1, 1.1, 3.3, 'I/O');
       add('soic', sign * 10.7, 3.0, 1.7, 1.25, 'LM358');
     }

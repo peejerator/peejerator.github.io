@@ -9,7 +9,7 @@ export async function initCircuitJourney(): Promise<void> {
   if (!canvas) return;
   const scenes = Array.from(document.querySelectorAll<HTMLElement>('.scene'));
   if (scenes.length < 2) return;
-  const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('.chapter-nav a, nav.links a[href^="#"]'));
+  const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('nav.links a[href^="#"]'));
   const toggle = document.querySelector<HTMLButtonElement>('.motion-toggle');
   const preference = window.matchMedia('(prefers-reduced-motion: reduce)');
   const names = ['POWER ON', 'VISION / INPUT', 'COMPUTE / FPGA', 'SOFTWARE / LOGIC', 'KNOWLEDGE / TRANSFER', 'DATA / CONNECTION', 'DUAL CORE', 'TOOLCHAIN', 'OPEN CONNECTION'];
@@ -23,8 +23,15 @@ export async function initCircuitJourney(): Promise<void> {
   }));
   let board: CircuitBoard | null = null;
   try {
-    const { createCircuitBoard } = await import('./circuitBoard');
-    board = createCircuitBoard(canvas, stops);
+    // Board markings are painted once into textures, so the page's typefaces
+    // must be ready first; never hold the scene back long for a slow font CDN.
+    const fonts = Promise.all(['500 40px "JetBrains Mono"', '500 40px "Space Grotesk"'].map(font => document.fonts.load(font)));
+    const [{ createCircuitBoard }] = await Promise.all([
+      import('./circuitBoard'),
+      Promise.race([fonts, new Promise(resolve => setTimeout(resolve, 800))]).catch(() => undefined),
+    ]);
+    board = createCircuitBoard(canvas, stops, () => requestDraw());
+    await board.warmUp().catch(() => undefined); // Falls back to compiling on first draw.
     document.body.classList.add('journey-ready');
   } catch (error) {
     // Content and chapter navigation still work without a graphics context.
@@ -42,10 +49,13 @@ export async function initCircuitJourney(): Promise<void> {
   function tick(time: number): void {
     frame = 0;
     if (document.hidden) return;
-    if (time - lastTime >= 32 || paused) {
+    // Camera moves render at the display's own rate; once it has settled, the
+    // only motion left is the signal pulses, which are fine at ~30 fps.
+    const settling = Math.abs(target - position) > 1e-4;
+    if (settling || paused || time - lastTime >= 32) {
       const elapsed = Math.min(64, time - lastTime);
       lastTime = time;
-      if (!paused) position += (target - position) * (1 - Math.exp(-elapsed / 100));
+      if (!paused) position += (target - position) * (1 - Math.exp(-elapsed / 130));
       draw(time);
     }
     if (!paused && board) frame = requestAnimationFrame(tick);
@@ -81,7 +91,9 @@ export async function initCircuitJourney(): Promise<void> {
   }
   function updateToggle(): void {
     if (!toggle) return;
-    toggle.textContent = paused ? 'Resume circuit motion' : 'Pause circuit motion';
+    const label = paused ? 'Resume circuit motion' : 'Pause circuit motion';
+    toggle.setAttribute('aria-label', label);
+    toggle.title = label;
     toggle.setAttribute('aria-pressed', String(paused));
   }
   toggle?.addEventListener('click', () => {

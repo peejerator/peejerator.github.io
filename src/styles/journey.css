@@ -3,26 +3,30 @@
 body { background: #080e12; }
 body::before { display: none; }
 .circuit-stage { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
-#circuit-world { width: 100%; height: 100%; display: block; }
+#circuit-world { width: 100%; height: 100%; display: block; opacity: 0; transition: opacity .9s ease; }
+.journey-ready #circuit-world { opacity: 1; }
 /* Grade the entire scene like directional lighting. The dark side spans the
    reading column and fades across the board without following a content box. */
 .stage-shade {
   --reading-inset: 8vw;
   --shade-edge: min(80%, calc(var(--reading-inset) + 610px));
   --shade-fade: min(90%, calc(var(--shade-edge) + 28vw));
+  --shade-mid: calc((var(--shade-edge) + var(--shade-fade)) / 2);
   position: absolute; inset: 0;
-  background: linear-gradient(0deg,rgba(5,14,17,.45),transparent 22%,transparent 85%,rgba(5,14,17,.22));
+  background:
+    radial-gradient(130% 95% at 50% 45%,transparent 55%,rgba(4,11,14,.5)),
+    linear-gradient(0deg,rgba(5,14,17,.45),transparent 22%,transparent 85%,rgba(5,14,17,.22));
 }
 .stage-shade::before,.stage-shade::after {
   content: ''; position: absolute; inset: 0;
   transition: opacity .65s ease;
 }
 .stage-shade::before {
-  background: linear-gradient(90deg,rgba(5,14,17,.97),rgba(5,14,17,.94) var(--shade-edge),rgba(5,14,17,.14) var(--shade-fade),transparent);
+  background: linear-gradient(90deg,rgba(5,14,17,.97),rgba(5,14,17,.94) var(--shade-edge),rgba(5,14,17,.86) calc(var(--shade-edge) + (var(--shade-fade) - var(--shade-edge)) * .15),rgba(5,14,17,.66) calc(var(--shade-edge) + (var(--shade-fade) - var(--shade-edge)) * .35),rgba(5,14,17,.4) var(--shade-mid),rgba(5,14,17,.17) calc(var(--shade-edge) + (var(--shade-fade) - var(--shade-edge)) * .7),rgba(5,14,17,.05) calc(var(--shade-edge) + (var(--shade-fade) - var(--shade-edge)) * .88),transparent var(--shade-fade));
   opacity: 1;
 }
 .stage-shade::after {
-  background: linear-gradient(270deg,rgba(5,14,17,.97),rgba(5,14,17,.94) var(--shade-edge),rgba(5,14,17,.14) var(--shade-fade),transparent);
+  background: linear-gradient(270deg,rgba(5,14,17,.97),rgba(5,14,17,.94) var(--shade-edge),rgba(5,14,17,.86) calc(var(--shade-edge) + (var(--shade-fade) - var(--shade-edge)) * .15),rgba(5,14,17,.66) calc(var(--shade-edge) + (var(--shade-fade) - var(--shade-edge)) * .35),rgba(5,14,17,.4) var(--shade-mid),rgba(5,14,17,.17) calc(var(--shade-edge) + (var(--shade-fade) - var(--shade-edge)) * .7),rgba(5,14,17,.05) calc(var(--shade-edge) + (var(--shade-fade) - var(--shade-edge)) * .88),transparent var(--shade-fade));
   opacity: 0;
 }
 body[data-side="right"] .stage-shade::before { opacity: 0; }
@@ -89,16 +93,15 @@ h1 .ghost { display: none; }
 .stack .panel.soft .items span { font-size: 15px; }
 .education-scene,.stack-scene { min-height: 145svh; }
 .reveal { opacity: 1; transform: none; }
-.journey-chrome { position: fixed; z-index: 40; bottom: 23px; left: 4.5vw; right: 4.5vw; display: flex; justify-content: flex-end; align-items: center; pointer-events: none; gap: 12px; }
-.motion-toggle { display: none; pointer-events: auto; color: #a0b3ba; background: rgba(8,14,18,.8); border: 1px solid #304149; padding: 8px 10px; font: 9px var(--mono); cursor: pointer; border-radius: 2px; }
-.journey-ready .motion-toggle { display: block; }
-.motion-toggle:hover { border-color: var(--amber); color: var(--amber); }
-.chapter-nav { position: fixed; right: 28px; top: 50%; transform: translateY(-50%); z-index: 40; display: flex; flex-direction: column; gap: 16px; }
-.chapter-nav a { display: flex; align-items: center; gap: 12px; padding: 4px; }
-.chapter-nav span { font: 9px var(--mono); color: #8a9ea6; }
-.chapter-nav i { width: 5px; height: 5px; border: 1px solid #7c9098; transition: background .3s; }
-.chapter-nav a.active span { color: var(--amber); }
-.chapter-nav a.active i { background: var(--amber); border-color: var(--amber); box-shadow: 0 0 12px #f0a93a77; }
+.topbar .wrap { gap: 22px; }
+nav.links { margin-left: auto; }
+/* Lives in the top bar so it never sits over the board. */
+.motion-toggle { display: none; place-items: center; width: 30px; height: 30px; padding: 0; color: #8a9ea6; background: none; border: 1px solid #304149; border-radius: 50%; cursor: pointer; transition: color .2s, border-color .2s; }
+.journey-ready .motion-toggle { display: grid; }
+.motion-toggle:hover,.motion-toggle:focus-visible { border-color: var(--amber); color: var(--amber); }
+.motion-toggle svg { width: 12px; height: 12px; fill: currentColor; grid-area: 1 / 1; }
+.motion-toggle .icon-play,.motion-toggle[aria-pressed="true"] .icon-pause { display: none; }
+.motion-toggle[aria-pressed="true"] .icon-play { display: block; }
 .contact-scene { margin: 0; border: 0; background: none; }
 .contact-scene .wrap { max-width: 720px; width: 100%; padding: 0; margin: 0; }
 .foot-grid { display: block; padding: 0; }
@@ -118,7 +121,6 @@ h1 .ghost { display: none; }
   .stage-shade { --reading-inset: 6vw; --shade-edge: min(80%, calc(6vw + 550px)); --shade-fade: 100%; }
   .stage-shade::before,body[data-side="right"] .stage-shade::before { opacity: 1; }
   .stage-shade::after,body[data-side="right"] .stage-shade::after { opacity: 0; }
-  .chapter-nav { right: 15px; }
   nav.links { gap: 15px; }
 }
 @media(max-width:600px) {
@@ -139,18 +141,13 @@ h1 .ghost { display: none; }
   .card p { font-size: 15px; line-height: 1.8; }
   .stack { grid-template-columns: 1fr; }
   .stack .panel .items span { font-size: 12px; }
-  .chapter-nav { right: 9px; gap: 14px; }
-  .chapter-nav span { display: none; }
-  .chapter-nav a { padding: 8px; }
-  .journey-chrome { left: 24px; right: 18px; bottom: 15px; }
-  .motion-toggle { font-size: 8px; padding: 7px; }
   .contact-row { flex-wrap: wrap; }
   .contacts { font-size: 12px; }
   .contacts a { overflow-wrap: anywhere; }
 }
 @media print {
   .scene-content { text-shadow: none; }
-  .circuit-stage,.chapter-nav,.journey-chrome,.chapter-label,.journey-start { display: none !important; }
+  .circuit-stage,.motion-toggle,.chapter-label,.journey-start { display: none !important; }
   .scene { display: block; min-height: 0 !important; padding: 24px 0 !important; }
   .scene-content,.scene[data-side="right"] .scene-content,.hero .scene-content { width: 100%; max-width: none; }
   .hero h1 { font-size: 56px; }
