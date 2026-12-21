@@ -37,8 +37,7 @@ function studyToolsAnalytics(): Plugin {
 }
 
 export default defineConfig({
-  // User/org Pages site (peejerator.github.io) is served from the domain root,
-  // so base stays '/'. For a *project* repo you'd set this to '/repo-name/'.
+  // The site is served from the domain root (patrickcanady.com, on Cloudflare), so base stays '/'.
   base: '/',
   plugins: [studyToolsAnalytics()],
   build: {
